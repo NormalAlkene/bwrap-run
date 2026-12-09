@@ -386,7 +386,6 @@ The engine supplies only the invariants that define the sandbox guarantee:
 --unshare-user
 --unshare-all
 --die-with-parent
---new-session
 --cap-drop ALL
 ```
 

@@ -28,7 +28,6 @@ BASE_ARGS: tuple[str, ...] = (
     "--unshare-cgroup",
     "--unshare-all",
     "--die-with-parent",
-    "--new-session",
     "--cap-drop",
     "ALL",
 )
