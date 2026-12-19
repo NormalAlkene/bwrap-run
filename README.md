@@ -1,26 +1,43 @@
 # bwrap-run
 
-`bwrap-run` launches a command inside a [bubblewrap](https://github.com/containers/bubblewrap)
-sandbox defined by a Python profile.
+[English](README.md) | [中文](README.zh.md)
 
-A profile is ordinary Python code. It receives a `Context` object and describes the
-sandbox by adding environment variables, bind mounts, generated files, and raw `bwrap`
-arguments. The launcher supplies the security invariants, the HOME provider, and the
-argument-building machinery, then replaces itself with `bwrap` via `execvp`.
+`bwrap-run` launches commands inside a [bubblewrap](https://github.com/containers/bubblewrap)
+sandbox defined by Python profiles.
 
-The project is deliberately small: the engine contains no application-specific policy.
-Everything that belongs to a particular tool or workflow lives in a profile or in one of
-the reusable fragment modules.
+The launcher is intentionally small and has **zero runtime Python dependencies**.
+It turns a Python profile into an immutable, pure-data `LaunchPlan`, enforces
+deterministic mount ordering and resource-ownership conflict checks, and only
+touches kernel resources (`memfd`, default home directory creation) right before
+`execvp("bwrap", ...)`.
+
+## Highlights
+
+- **Pure planning vs. execution**: `Context.build()` produces a side-effect-free
+  `LaunchPlan`. `--inspect` and `--print-args` never allocate `memfd`s or create
+  host directories.
+- **Composite `Feature` & `Preset` model**: no inheritance required (`typing.Protocol`),
+  no fragile phase buckets. Presets are simply `Feature`s that compose other `Feature`s
+  and call primitives directly.
+- **Deterministic mount ordering**: mount operations are stably sorted by path depth
+  (ancestors before descendants), `--remount-ro` runs strictly after all mounts, and
+  sibling order is preserved.
+- **Fail-fast ownership checks**: conflicting environment variables, duplicate mount
+  destinations, and contradictory namespace flags raise `ConfigurationError` naming
+  both conflicting owners.
+- **Built-in `PathGuard`**: prevents accidentally mounting sensitive host directories
+  or writable `bwrap-run` config/shim paths.
+- **Symlink shim dispatch**: invoke `agy`, `codex`, `omp`, etc. directly via symlinks
+  managed from `~/.config/bwrap-run/apps.toml` with automatic `PATH` recursion avoidance
+  and full argument passthrough.
+- **Diagnostic mode**: `--inspect` (or `BWRAP_RUN_INSPECT=1`) prints a readable summary
+  of profile metadata, mounts, owners, and redacted environment variables.
 
 ## Requirements
 
 - Linux with user namespaces enabled.
 - Python 3.12 or newer.
-- `bwrap` with `--disable-userns` and `--assert-userns-disabled` support when the optional
-  `disable_userns` fragment is used (bubblewrap 0.8 or newer).
-
-`bwrap-run` itself has no Python runtime dependencies. `bwrap` is an external program
-provided by the system package manager.
+- `bwrap` installed on the host (bubblewrap 0.8+ recommended for `--disable-userns`).
 
 ## Installation
 
@@ -37,430 +54,250 @@ uv sync
 uv run bwrap-run --help
 ```
 
-The installed `bwrap-run` executable uses the interpreter that owns the `bwrap_run`
-package, so external profiles can always write `from bwrap_run.api import Context`.
-
 ## Quick start
 
-The repository contains an OMP example profile at `examples/omp`. It is not installed into
-the package; select it by path:
+Run the included OMP example profile directly by path:
 
 ```bash
-bwrap-run \
-  --profile-path examples/omp \
-  --home tmpfs \
-  --sandbox-home-path /home/anonymous \
-  -- omp --continue
+bwrap-run --profile-path examples/omp -- omp --continue
 ```
 
-Inspect the generated arguments without starting the sandbox:
+Inspect the resolved sandbox without launching `bwrap` or allocating any file descriptors:
 
 ```bash
-bwrap-run \
-  --profile-path examples/omp \
-  --home tmpfs \
-  --sandbox-home-path /home/anonymous \
-  --print-args \
-  -- omp --continue
+bwrap-run --profile-path examples/omp --inspect -- omp --continue
 ```
 
-The example profile keeps host `~/.bun` read-only and host `~/.omp` writable, shares the
-network namespace, passes the OMP API keys and proxy variables, and mounts the host caches
-used by Go, Rust, npm, pip, TeX Live, Lean, and fonts. GPU device nodes are passed through
-when present. It generates `/etc/passwd`, `/etc/group`, and a filtered `~/.npmrc` inside
-the sandbox. The sandbox system prompt is composed from the host
-`~/.omp/agent/APPEND_SYSTEM.md` and the example's `sandbox-agent-prompt.md` asset.
-
-The example includes the optional `disable_userns` fragment. Profiles that need to run
-nested `bwrap`, such as Codex-style agents, must omit that fragment.
-
-The example is resolved only by an explicit path or an explicit `--profiles` root. It is
-not part of the installed package and is not in the default search path.
-
-## HOME selection
-
-HOME is selected on the command line; profiles do not choose the provider. The engine
-also sets the sandbox `HOME` environment variable and mounts the HOME path before the
-profile runs.
-
-```text
---home tmpfs|bind          required
---sandbox-home-path PATH   required
---host-home-path PATH      bind only
-```
-
-Rules:
-
-- `--home` is required. There is no default.
-- `--sandbox-home-path` is required and must be absolute. It cannot be `/` or inside
-  `/tmp`, `/var/tmp`, `/proc`, `/dev`, `/sys`, `/usr`, `/bin`, `/lib`, `/lib64`, or
-  `/opt`; those paths are shadowed by other standard mounts.
-- `--home tmpfs` creates a tmpfs at the sandbox HOME path.
-- `--home bind` binds a host directory at the sandbox HOME path.
-- `--host-home-path` is rejected with `--home tmpfs`.
-- With `--home bind` and no `--host-home-path`, the default is:
-  ```text
-  $XDG_DATA_HOME/bwrap-run/homes/<profile>
-  ```
-  falling back to:
-  ```text
-  ~/.local/share/bwrap-run/homes/<profile>
-  ```
-  The default directory is created with mode `0700`.
-- An explicit `--host-home-path` must already exist, be owned by the current user, and
-  not be writable by group or others.
-- `--list-profiles` does not require the HOME options.
-
-This allows the sandbox HOME to hide the host user name:
+Print the preview `bwrap` argument vector as JSON:
 
 ```bash
-bwrap-run --profile-path examples/omp --home tmpfs --sandbox-home-path /home/anonymous -- ...
+bwrap-run --profile-path examples/omp --print-args -- omp --continue
 ```
 
-`env_userinfo` still sets `USER`, `LOGNAME`, and `SHELL` from the host account, and the
-`accounts` fragment still exposes the host account name through `/etc/passwd`. A profile
-that needs to hide identity as well should override or omit those fragments.
-
-## Context paths
-
-Fragments read HOME paths from read-only `Context` functions:
-
-```python
-ctx.sandbox_home_path()     # HOME inside the sandbox
-ctx.host_bind_home_path()   # host directory bound as HOME, or None for tmpfs
-ctx.host_real_home_path()   # real host user home for host-side sources
-```
-
-`host_bind_home_path()` is `None` under `--home tmpfs`. `host_real_home_path()` is always
-the real host user home used to find host caches, configuration, and user-local tools.
-It is distinct from the path bound as HOME.
-
-Fragments that share host files use:
-
-```python
-source = ctx.host_real_home_path() / relative
-target = ctx.sandbox_home_path() / relative
-```
-
-The source is the host file; the target is the sandbox path. Environment variables
-pointing at caches use the sandbox target path, so host home paths do not leak into the
-sandbox environment.
-
-The engine sets `HOME` before `configure(ctx)`. Predefined fragments do not set it. A
-profile that replaces it uses `ctx.env.override("HOME", ...)`.
-
-## Reusable fragments
-
-The installed package contains reusable configuration fragments:
-
-| Module | Purpose |
-| --- | --- |
-| `bwrap_run.fragments.env_userinfo` | `USER`, `LOGNAME`, `SHELL` |
-| `bwrap_run.fragments.env_base` | `TERM`, `LANG`, `LC_ALL`, `LANGUAGE`, `TZ`, `EDITOR`, `VISUAL`, `PAGER`, `COLORTERM` |
-| `bwrap_run.fragments.env_netproxy` | Proxy variables and default `no_proxy` values |
-| `bwrap_run.fragments.share_net` | `--share-net` |
-| `bwrap_run.fragments.mount_system` | Standard system paths and system `PATH` |
-| `bwrap_run.fragments.mount_homelocal` | Host user `.local/bin` and `.local/lib` |
-| `bwrap_run.fragments.mount_runtime` | `/proc` and `/dev` |
-| `bwrap_run.fragments.mount_tmp` | `/tmp`, `/var/tmp`, and `TMPDIR` |
-| `bwrap_run.fragments.mount_workdir` | Current working directory; honors `CWD_IS_READONLY` |
-| `bwrap_run.fragments.disable_userns` | Optional `--disable-userns` hardening |
-| `bwrap_run.fragments.agents` | Host `~/.agents` |
-| `bwrap_run.fragments.accounts` | Generated `/etc/passwd` and `/etc/group` |
-| `bwrap_run.fragments.fonts` | Fontconfig cache and configuration |
-| `bwrap_run.fragments.golang` | Go module and build caches |
-| `bwrap_run.fragments.gpu` | NVIDIA and DRM device nodes |
-| `bwrap_run.fragments.latex` | TeX Live user trees and configuration |
-| `bwrap_run.fragments.lean` | Lean toolchain cache |
-| `bwrap_run.fragments.node` | npm cache and filtered `.npmrc` |
-| `bwrap_run.fragments.pip` | pip configuration and cache |
-| `bwrap_run.fragments.rustup` | Rust toolchain and cargo caches |
-
-Import them directly:
-
-```python
-from bwrap_run.fragments import env_userinfo, mount_system
-
-def configure(ctx):
-    env_userinfo.configure(ctx)
-    mount_system.configure(ctx)
-```
-
-Composition rules:
-
-- `mount_system` must run before `mount_homelocal`; it sets the system PATH.
-- `mount_homelocal` adds the sandbox `.local/bin` path only when the host directory
-  exists and is mounted.
-- Toolchain fragments run after `mount_system` and `mount_homelocal`.
-- `disable_userns` is optional and must be omitted by profiles that need nested `bwrap`.
-
-### Linking fragments into a profile
-
-The fragment files use only `bwrap_run.api` and the standard library, so they can be
-symlinked directly into a profile directory:
+Override a profile's `HOME` strategy from the command line:
 
 ```bash
-FRAGMENTS="$(python -c 'import pathlib, bwrap_run.fragments as f; print(pathlib.Path(f.__file__).parent)')"
-PROFILE="$HOME/.config/bwrap-run/profiles/myprofile"
-ln -s "$FRAGMENTS/env_userinfo.py" "$PROFILE/env_userinfo.py"
-ln -s "$FRAGMENTS/mount_system.py" "$PROFILE/mount_system.py"
+bwrap-run --profile agy --home tmpfs --sandbox-home-path /home/anonymous -- agy
+bwrap-run --profile agy --home bind --sandbox-home-path /home/morn --host-home-path /data/agy-home -- agy
 ```
 
-```python
-from bwrap_run.api import Context
+## Profile contract
 
-from . import env_userinfo, mount_system
+A profile is either `<root>/<name>.py` or `<root>/<name>/__init__.py` exporting one function:
+
+```python
+from bwrap_run import Context, Home, features, presets
 
 
 def configure(ctx: Context) -> None:
-    env_userinfo.configure(ctx)
-    mount_system.configure(ctx)
+    ctx.set_home(Home.bind(ctx.host.home))
+    ctx.use(
+        presets.agent_base(),
+        features.devices.Gpu(),
+        features.toolchains.Node(),
+        features.toolchains.Rust(),
+    )
+    ctx.env.pass_from_host("GEMINI_API_KEY")
 ```
 
-The loader accepts symlinked files whose resolved targets and target directories pass the
-same trust checks as the profile. Symlinked directories are rejected; link individual
-fragment files. Profile-local modules can be flat or grouped in a subpackage; the loader
-only requires the profile entry module.
+## Context API
 
-## CWD_IS_READONLY
+`Context` exposes four symmetrical noun objects and clean verb primitives.
 
-`mount_workdir` reads the host environment variable `CWD_IS_READONLY`:
+### Noun objects
 
-```bash
-CWD_IS_READONLY=1 bwrap-run ... 
-```
-
-- `1`: bind the current working directory read-only.
-- Unset or any other value: bind it read-write.
-- The variable is a launcher-side switch and is not copied into the sandbox.
-- Running from `/` is rejected.
-
-The engine still uses the current working directory for `--chdir`; the profile must mount
-that path, normally with `mount_workdir`.
-
-## Profile discovery
-
-`--profile NAME` resolves `NAME` against these roots, in order:
-
-1. Every `--profiles DIR` passed on the command line, in the order given.
-2. `$XDG_CONFIG_HOME/bwrap-run/profiles`, falling back to
-   `~/.config/bwrap-run/profiles` when `XDG_CONFIG_HOME` is unset or relative.
-3. `/usr/share/bwrap-run/profiles`.
-
-The first matching profile wins. A profile may be either:
-
-- a package directory: `<root>/<name>/__init__.py`, or
-- a single module: `<root>/<name>.py`.
-
-If both forms exist in the same root, resolution fails. If a directory exists but has
-no `__init__.py`, resolution also fails instead of continuing to a lower-priority root.
-
-Profile names use `[a-z][a-z0-9_]*`. Directories and files with other names are skipped
-by `--list-profiles` and cannot be selected with `--profile`.
-
-List everything that is visible:
-
-```bash
-bwrap-run --list-profiles
-bwrap-run --profiles ~/work/profiles --list-profiles
-```
-
-Entries shadowed by an earlier search root or an earlier entry in the same root are
-marked accordingly.
-
-To run a profile from an explicit path:
-
-```bash
-bwrap-run \
-  --profile-path ./scratch/profile.py \
-  --home tmpfs \
-  --sandbox-home-path /sandbox/home \
-  -- /usr/bin/env
-```
-
-`--profile-path` accepts a `.py` file or a package directory with `__init__.py`.
-`--profile` and `--profile-path` are mutually exclusive.
-
-## The profile contract
-
-A profile module must define one callable:
-
-```python
-def configure(ctx: Context) -> None: ...
-```
-
-The module is imported from its file path, with a unique module name, and registered in
-`sys.modules` before its top-level code runs. Package profiles get a real package
-specification, so relative imports such as `from .base import configure` work normally.
-
-Top-level code should only import modules and define names. Host-side work such as
-creating directories, reading files, or running helper commands belongs in
-`configure(ctx)`, because that is when the profile is actually applied.
-
-## API
-
-Fragments should import the public types from `bwrap_run.api`:
-
-```python
-from bwrap_run.api import Context, Env
-```
-
-The package ships a `py.typed` marker, so type checkers resolve these annotations for
-external profile files.
+| Attribute | Type | Description |
+| --- | --- | --- |
+| `ctx.host` | `HostEnv` | Read-only host facts: `home`, `cwd`, `uid`, `gid`, `user`, `group`, `shell`, `environ`, `config_dir`, `data_dir` |
+| `ctx.profile` | `ProfileInfo` | Read-only invocation info: `name`, `root`, `default_home_dir`, `invoked_as`, `command` |
+| `ctx.home` | `HomeSpec` | Active sandbox `HOME` contract: `kind`, `sandbox_path`, `host_path`, `size` (available after `set_home()` or CLI override) |
+| `ctx.env` | `Env` | Sandbox environment builder with owner tracking |
 
 ### `ctx.env`
 
-`Env` stores the environment that will be passed to the sandbox. Values are strings.
+| Method | Repeat-call semantics | Behavior |
+| --- | --- | --- |
+| `set(name, value)` | Write-once | Define a variable; raises `ConfigurationError` naming both owners if already set |
+| `pass_from_host(*names)` | Write-once | Copy variables from `ctx.host.environ` when present (uses `set`) |
+| `default(name, value)` | Additive | Define only if absent |
+| `override(name, value)` | Additive | Define or replace unconditionally |
+| `prepend(name, value, sep="")` | Additive | Prepend `value` + `sep` (empty existing value treated as absent) |
+| `append(name, value, sep="")` | Additive | Append `sep` + `value` (empty existing value treated as absent) |
+| `unset(name)` | Additive | Remove variable if present |
+| `get(name)` | Read-only | Return current value or `None` |
+| `owner_of(name)` | Read-only | Return the feature/profile owner name or `None` |
 
-| Method | Behavior |
-| --- | --- |
-| `set(name, value)` | Define a variable. Fails if the name is already defined. |
-| `default(name, value)` | Define a variable only if it is not defined yet. |
-| `override(name, value)` | Define or replace a variable unconditionally. |
-| `append(name, value, sep="")` | Append `sep` and `value` to the existing value; an empty existing value is treated as absent. |
-| `prepend(name, value, sep="")` | Prepend `value` and `sep` to the existing value; an empty existing value is treated as absent. |
-| `pass_from_host(*names)` | Copy the named variables from the launcher's environment when present. Uses `set`, so a duplicate is an error. |
-| `get(name)` | Return the current value, or `None` when the variable is absent. |
+### Verb primitives and repeat-call semantics
 
-Variable names must match `[A-Za-z_][A-Za-z0-9_]*`. The final `--setenv` arguments are
-emitted in sorted name order, which keeps `--print-args` stable.
+Every verb records its active owner (the current `Feature.name` or `"profile"`):
 
-Example:
+| Category | Methods | Behavior |
+| --- | --- | --- |
+| **Additive** | `use(*features)`<br>`forbid_path(path, *, mode="all", subtree=True)`<br>`extra_args(*args)` | Repeated calls accumulate cleanly. |
+| **Additive (unique destination)** | `bind(source, destination=None, *, mode="ro", optional=False, replace=False, allow_unsafe=False)`<br>`bind_data(data, destination, *, mode="ro", replace=False)`<br>`dev_bind(source, destination=None, *, optional=False, replace=False)`<br>`tmpfs(destination, *, size=None, replace=False)`<br>`dir(destination, *, replace=False)`<br>`symlink(target, destination, *, replace=False)`<br>`remount_ro(destination)` | Different destinations accumulate. Reusing the same destination raises `ConfigurationError` unless `replace=True`. |
+| **Idempotent or conflict** | `share_net()` / `isolate_net()`<br>`disable_userns()` / `allow_userns()`<br>`new_session()`<br>`hostname(value)`<br>`chdir(path)`<br>`proc(destination="/proc")`<br>`dev(destination="/dev")` | Repeating the same setting is a no-op; a contradictory setting raises `ConfigurationError` naming both owners. |
+| **Write-once** | `set_home(spec)` | Must be set once by the profile (unless pinned by CLI flags, in which case the first profile call yields silently; a second call still errors). |
+
+`ctx.extra_args(*args)` is the raw escape hatch for `bwrap` options not modeled as first-class primitives.
+
+### `Home`
+
+`Home` is an immutable value object factory:
 
 ```python
-ctx.env.set("PATH", "/usr/local/bin:/usr/bin:/bin")
-ctx.env.set("EDITOR", "vim")
-ctx.env.pass_from_host("ANTHROPIC_API_KEY")
+Home.tmpfs("/home/anonymous", size=512 * 1024 * 1024)
+Home.bind(ctx.host.home)                                # uses ctx.profile.default_home_dir
+Home.bind("/home/morn", host_path="/data/agy-home")     # explicit host directory
 ```
 
-`HOME` is already defined by the engine. Use `override` to replace it.
-
-### `ctx.bind(mode, source, destination, *, optional=False)`
-
-Bind-mounts an existing path from the host into the sandbox. `mode` is `"ro"` or `"rw"`.
-`source` and `destination` must be absolute paths. `source` is not required to exist when
-`optional=True`; the corresponding `--bind-try` or `--ro-bind-try` argument is emitted so
-`bwrap` skips the mount when the source is missing.
-
-| Call | Generated argument |
-| --- | --- |
-| `ctx.bind("ro", src, dst)` | `--ro-bind src dst` |
-| `ctx.bind("ro", src, dst, optional=True)` | `--ro-bind-try src dst` |
-| `ctx.bind("rw", src, dst)` | `--bind src dst` |
-| `ctx.bind("rw", src, dst, optional=True)` | `--bind-try src dst` |
-
-Binding a host path gives the sandbox a live view of that path. Writable bind mounts let
-the sandbox modify host files. Binding a single file pins the inode; replacing the host
-file with a new one does not change what the sandbox sees.
-
-### `ctx.bind_data(data, destination, *, mode="ro")`
-
-Creates a file in the sandbox from bytes held by the launcher. The bytes are written to a
-`memfd`, the descriptor is passed to `bwrap` as `--ro-bind-data` or `--bind-data`, and the
-sandbox sees a regular file with that content.
-
-This is the right mechanism for generated configuration: a filtered `.npmrc`, a generated
-`passwd`, or a composed `APPEND_SYSTEM.md`. The content never exists as a new file on the
-host, and the sandbox receives exactly the bytes the profile supplied.
-
-`bind_data` takes a snapshot at launch time. The destination must be an absolute path.
-
-Both `bind` and `bind_data` reject a destination that another profile mount already uses.
-Reusable fragments are profile mounts too, so a profile cannot bind over a path that
-`mount_system` or `mount_homelocal` already mounted.
-
-### `ctx.bwrap(*args)`
-
-Appends raw arguments to the generated `bwrap` command line. This is the escape hatch for
-options the API does not model, such as `--share-net`, `--hostname`, or `--seccomp`.
-
-Raw arguments are inserted before the profile's `bind` and `bind_data` mounts. Later
-mounts shadow earlier ones at the same destination.
-
-## Default sandbox
-
-The engine supplies only the invariants that define the sandbox guarantee:
+`ctx.profile.default_home_dir` resolves to:
 
 ```text
---clearenv
---unshare-user
---unshare-all
---die-with-parent
---cap-drop ALL
+$XDG_DATA_HOME/bwrap-run/homes/<profile>
+# fallback: ~/.local/share/bwrap-run/homes/<profile>
 ```
 
-It also mounts HOME according to `--home` and sets `HOME` to `--sandbox-home-path`.
-No other mounts or environment variables are added by the engine.
+Default directories are created lazily right before `execvp` with mode `0700`.
 
-Profiles add `/proc`, `/dev`, `/tmp`, `/var/tmp`, the working directory, system
-directories, user-local tools, and caches through the reusable fragments. The engine
-uses the current working directory for `--chdir`; `mount_workdir` makes that path exist.
+## Features & Presets
 
-The network namespace is isolated by `--unshare-all`. A profile that needs host networking
-calls `share_net.configure(ctx)` or appends `ctx.bwrap("--share-net")`.
+A `Feature` is any object matching the `Feature` protocol (no base class required):
 
-`disable_userns` is not a default. Profiles that do not need nested user namespaces can
-include it for extra hardening. Profiles that run nested `bwrap` must omit it.
+```python
+from dataclasses import dataclass
+from bwrap_run import Context
 
-## `--print-args`
 
-`--print-args` builds the complete argument vector, including generated data file
-descriptors, prints it as a JSON array, closes the descriptors, and exits without calling
-`bwrap`. The descriptor numbers are specific to that process and are not reusable, but the
-rest of the vector is stable and useful for debugging and tests.
+@dataclass(frozen=True, slots=True)
+class LocalProxy:
+    url: str = "socks5h://127.0.0.1:9870"
+    no_proxy: str = "localhost,127.0.0.1"
+    name: str = "local_proxy"
+
+    def apply(self, ctx: Context) -> None:
+        for key in (
+            "http_proxy", "https_proxy", "all_proxy",
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+        ):
+            ctx.env.set(key, self.url)
+        ctx.env.default("no_proxy", self.no_proxy)
+        ctx.env.default("NO_PROXY", self.no_proxy)
+```
+
+### Categorized built-in features (`bwrap_run.features`)
+
+| Module | Features |
+| --- | --- |
+| `system` | `SystemDirs`, `RuntimeMounts`, `TmpDirs`, `SafeEtc`, `Accounts`, `HomeLocal`, `Workdir`, `EnvBase`, `UserInfo` |
+| `net` | `ProxyFromHost`, `FixedProxy` |
+| `desktop` | `Fonts`, `Wayland`, `X11` |
+| `devices` | `Gpu`, `Kvm` |
+| `security` | `ReadOnlyPaths` |
+| `agents` | `SharedAgents` |
+| `toolchains.golang` | `Go(cache="ro", include_bin=True)` |
+| `toolchains.latex` | `Latex(cache="ro")` |
+| `toolchains.lean` | `Lean(mode="ro")` |
+| `toolchains.node` | `Node(cache="ro")` |
+| `toolchains.python` | `Pip(cache="ro")`, `Uv(cache="ro")` |
+| `toolchains.rust` | `Rust(cache="ro")` |
+
+Toolchain caches default to **`ro`** to prevent a compromised sandbox from poisoning host caches. Pass `cache="rw"` when you explicitly want writable shared caches.
+
+### Composite presets (`bwrap_run.presets`)
+
+Presets are regular `Feature` objects that compose other features and primitives:
+
+| Preset | Includes |
+| --- | --- |
+| `presets.minimal()` | `RuntimeMounts`, `TmpDirs`, `Workdir` |
+| `presets.standard()` | `minimal()` + `SystemDirs` (no `/etc`) |
+| `presets.safe_etc()` | `SafeEtc` + `Accounts` (current user, `root`, `nobody`, `nogroup`) |
+| `presets.agent_base(proxy=ProxyFromHost(), include_agents=True)` | `standard()` + `safe_etc()` + `HomeLocal` + `EnvBase` + `UserInfo` + optional `SharedAgents` + `ctx.share_net()` + optional `proxy` |
+
+### User-shared features (`bwrap_run.user`)
+
+Place reusable personal features in:
+
+```text
+~/.config/bwrap-run/
+├── apps.toml
+├── features/
+│   └── local_proxy.py
+└── profiles/
+    ├── agy/
+    │   ├── __init__.py
+    │   └── prompt.py
+    └── omp.py
+```
+
+Import them from any profile via the loader-managed `bwrap_run.user` namespace package (no `sys.path` mutation):
+
+```python
+from bwrap_run.user.local_proxy import LocalProxy
+```
+
+Extra feature directories can be supplied with `--features DIR`.
+
+## Configuration manifest (`apps.toml`)
+
+`$XDG_CONFIG_HOME/bwrap-run/apps.toml` (falling back to `~/.config/bwrap-run/apps.toml`, then `/usr/share/bwrap-run/apps.toml`):
+
+```toml
+[shims]
+agy = "agy"
+codex = "codex"
+omp = "omp"
+python3 = "pydev"
+
+[security]
+# Blocked for both ro and rw mounts (credential/privacy protection)
+forbid_all = [
+  "~/.password-store",
+  "~/.config/gh",
+]
+
+# Blocked for rw mounts only; ro inspection remains allowed
+forbid_rw = [
+  "~/dotfiles",
+]
+```
+
+## Shim auto-dispatch
+
+Manage symlinks in `~/.local/share/bwrap-run/shims/`:
+
+```bash
+bwrap-run shim sync     # create/update symlinks from [shims] and prune stale ones
+bwrap-run shim list     # list installed shims
+```
+
+Add `~/.local/share/bwrap-run/shims` near the front of your shell `PATH`. When invoked through a symlink whose name is not `bwrap-run`:
+
+1. Looks up `argv[0]` basename in `[shims]` (falling back to a profile with the same name).
+2. Resolves the real host executable from `PATH` while skipping the `shims/` directory to prevent recursion.
+3. Passes **all** CLI flags (including `--help` and `--version`) untouched to the target command.
+4. Honors environment switches:
+   - `BWRAP_RUN_INSPECT=1` — print the diagnostic inspect report and exit.
+   - `BWRAP_RUN_PRINT_ARGS=1` — print the preview argv as JSON and exit.
+
+Inside the sandbox, `shims/` is never mounted, and `BWRAP_RUN_SANDBOX=1` is set by default.
 
 ## Security model
 
-Profiles are Python code. When a profile is loaded, its code runs with the full privileges
-of the invoking user, before `bwrap` starts. Only load profiles from directories you
-control.
-
-Before import, the loader checks the profile entry, every file under a package profile,
-and the directories from the profile file up to the profile root:
-
-- the owner must be the current user or `root`;
-- group-write and other-write permission bits must be clear;
-- regular profile files must resolve inside the profile root;
-- symlinked files may point outside the profile root when the target is a regular file
-  and the target file plus its directories pass the same owner and permission checks;
-- symlinked directories are rejected.
-
-The loader never appends profile directories to `sys.path`. It registers a unique module
-name in `sys.modules`, loads package profiles with a real package specification, and
-disables bytecode caching so profile directories do not gain `__pycache__` files.
-
-`bwrap-run` does not add seccomp filters or D-Bus filtering. Profiles can pass additional
-`bwrap` options with `ctx.bwrap(...)` when a deployment needs them.
+- **Baseline invariants**: `--clearenv`, `--unshare-all`, `--die-with-parent`, `--cap-drop ALL`.
+- **`PathGuard`**:
+  - `forbid_all` (exact): `/`, `/home`, `ctx.host.home`.
+  - `forbid_all` (subtree): `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`, `/root`, `/boot`.
+  - `forbid_rw` (subtree): `ctx.host.config_dir`, `ctx.profile.root`, `ctx.host.data_dir/shims`, `/etc`, `/proc`, `/sys`, `/dev`.
+  - `forbid_rw` (exact): `ctx.host.data_dir`, `ctx.host.data_dir/homes`.
+  - `Workdir` rejects system directories (`/etc`, `/proc`, `/sys`, `/dev`) regardless of mode.
+  - Explicit escape hatch: `ctx.bind(..., allow_unsafe=True)`.
+- **`TrustPolicy`**: profile and feature files must be owned by the current user or `root`, with group-write and other-write bits clear (`755`/`644`). `__pycache__` and `.git` directories are skipped. Symlinked directories are rejected.
 
 ## Development
 
 ```bash
 uv sync
+mypy --strict src tests
 uv run python -m unittest discover -s tests -v
 ```
-
-The integration test starts a real sandbox and is skipped when the current environment
-cannot create the required namespaces.
-
-## Layout
-
-```text
-src/bwrap_run/
-  api.py       Public Env and Context types
-  loader.py    Profile discovery, trust checks, module loading
-  runner.py    Default invariants, HOME mount, argv construction, exec
-  cli.py       Command-line interface and HOME selection
-  errors.py    User-facing exception types
-  fragments/   Reusable configuration fragments
-examples/
-  __init__.py
-  omp/
-    __init__.py
-    omp.py
-    prompt.py
-    sandbox-agent-prompt.md
-tests/
-```
-
-`bwrap-run` is an independent project built on top of the `bwrap` executable. Bubblewrap
-itself is maintained separately.

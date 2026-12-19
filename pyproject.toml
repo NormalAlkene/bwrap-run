@@ -1,6 +1,6 @@
 [project]
 name = "bwrap-run"
-version = "0.1.0"
+version = "0.2.0"
 description = "Bubblewrap-based sandbox launcher with Python-defined profiles"
 readme = "README.md"
 authors = [
@@ -12,6 +12,26 @@ dependencies = []
 [project.scripts]
 bwrap-run = "bwrap_run.cli:main"
 
+[dependency-groups]
+dev = [
+    "mypy>=1.14",
+    "ruff>=0.9",
+]
+
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+mypy_path = "src"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
