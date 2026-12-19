@@ -1,17 +1,23 @@
-"""User-facing exception types."""
+"""User-facing exception hierarchy."""
+
+from __future__ import annotations
 
 
 class BwrapRunError(Exception):
-    """Base class for errors that should be reported without a traceback."""
+    """Base class for errors reported cleanly without a traceback."""
 
 
 class ConfigurationError(BwrapRunError):
-    """A profile produced an invalid sandbox configuration."""
+    """A profile or CLI invocation produced an invalid sandbox configuration."""
+
+
+class SecurityError(ConfigurationError):
+    """A sandbox configuration violated PathGuard or another security invariant."""
 
 
 class ProfileError(BwrapRunError):
-    """A profile could not be resolved or loaded."""
+    """A profile or user feature could not be resolved, trusted, or loaded."""
 
 
 class LaunchError(BwrapRunError):
-    """The bwrap process could not be started."""
+    """The target executable or bwrap process could not be started."""

@@ -1,48 +1,56 @@
-"""Sandbox invariant construction and execution.
-
-The engine owns only the arguments that define the sandbox guarantee itself:
-clearing the environment, namespace isolation, parent-death handling, a new
-session, and dropping capabilities.
-
-Every filesystem mount, environment variable, working-directory binding, and
-additional namespace flag is profile policy.  Profiles receive the Context and
-fill it in; the engine only turns that Context into a bwrap invocation.
-"""
+"""Materialize a LaunchPlan into kernel resources and execute bwrap."""
 
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import stat
+from contextlib import ExitStack
 from pathlib import Path
-from typing import NoReturn, Sequence
+from typing import NoReturn, assert_never
 
-from .api import Context, _Bind, _DataBind
 from .errors import ConfigurationError, LaunchError
-
-BASE_ARGS: tuple[str, ...] = (
-    "--clearenv",
-    "--unshare-user",
-    "--unshare-ipc",
-    "--unshare-pid",
-    "--unshare-uts",
-    "--unshare-cgroup",
-    "--unshare-all",
-    "--die-with-parent",
-    "--cap-drop",
-    "ALL",
+from .ops import (
+    BindOp,
+    DataBindOp,
+    DevBindOp,
+    DevOp,
+    DirOp,
+    ExtraArgsOp,
+    ProcOp,
+    RemountRoOp,
+    SymlinkOp,
+    TmpfsOp,
 )
+from .plan import LaunchPlan
 
 
-@dataclass(frozen=True)
-class Launch:
-    """A fully constructed bwrap invocation."""
+def validate_host_home_dir(path: Path, *, create: bool) -> Path:
+    """Validate ownership and permissions of a bind-mounted host HOME directory."""
+    if path.is_symlink():
+        raise ConfigurationError(f"host home path must not be a symlink: {path}")
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.mkdir(mode=0o700)
+            os.chmod(path, 0o700)
+    resolved = path.resolve()
+    if not resolved.is_dir():
+        raise ConfigurationError(f"host home path is not a directory: {resolved}")
+    info = resolved.stat()
+    if info.st_uid != os.geteuid():
+        raise ConfigurationError(
+            f"host home path must be owned by uid {os.geteuid()}: {resolved}"
+        )
+    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise ConfigurationError(
+            f"host home path must not be writable by group or others: {resolved}"
+        )
+    return resolved
 
-    argv: tuple[str, ...]
-    data_fds: tuple[int, ...]
 
-
-def _write_data(data: bytes) -> int:
+def _create_memfd(data: bytes, stack: ExitStack) -> int:
     fd = os.memfd_create("bwrap-run-data", flags=0)
+    stack.callback(os.close, fd)
     offset = 0
     while offset < len(data):
         offset += os.write(fd, data[offset:])
@@ -51,80 +59,61 @@ def _write_data(data: bytes) -> int:
     return fd
 
 
-def _bind_args(mount: _Bind) -> tuple[str, ...]:
-    if mount.mode == "ro":
-        flag = "--ro-bind-try" if mount.optional else "--ro-bind"
-    else:
-        flag = "--bind-try" if mount.optional else "--bind"
-    return (flag, str(mount.source), str(mount.destination))
+def materialize_argv(plan: LaunchPlan, stack: ExitStack) -> tuple[str, ...]:
+    """Convert ``plan`` into an executable ``bwrap`` argv using ``stack`` for fd cleanup."""
+    if plan.home.kind == "bind":
+        assert plan.home.host_path is not None
+        validate_host_home_dir(plan.home.host_path, create=plan.create_default_home)
 
+    argv: list[str] = ["bwrap", *plan.flag_args()]
 
-def build_launch(
-    ctx: Context,
-    command: Sequence[str],
-    *,
-    cwd: Path | str | None = None,
-) -> Launch:
-    """Build the complete bwrap invocation for ``command``.
+    for op in plan.ops:
+        match op:
+            case BindOp(mode=mode, source=source, destination=dest, optional=optional):
+                if mode == "ro":
+                    flag = "--ro-bind-try" if optional else "--ro-bind"
+                else:
+                    flag = "--bind-try" if optional else "--bind"
+                argv.extend((flag, str(source), str(dest)))
+            case DataBindOp(mode=mode, destination=dest, data=data):
+                fd = _create_memfd(data, stack)
+                flag = "--ro-bind-data" if mode == "ro" else "--bind-data"
+                argv.extend((flag, str(fd), str(dest)))
+            case DevBindOp(source=source, destination=dest, optional=optional):
+                flag = "--dev-bind-try" if optional else "--dev-bind"
+                argv.extend((flag, str(source), str(dest)))
+            case TmpfsOp(destination=dest, size=size):
+                if size is not None:
+                    argv.extend(("--size", str(size)))
+                argv.extend(("--tmpfs", str(dest)))
+            case DirOp(destination=dest):
+                argv.extend(("--dir", str(dest)))
+            case SymlinkOp(target=target, destination=dest):
+                argv.extend(("--symlink", target, str(dest)))
+            case ProcOp(destination=dest):
+                argv.extend(("--proc", str(dest)))
+            case DevOp(destination=dest):
+                argv.extend(("--dev", str(dest)))
+            case RemountRoOp(destination=dest):
+                argv.extend(("--remount-ro", str(dest)))
+            case ExtraArgsOp(args=args):
+                argv.extend(args)
+            case _:
+                assert_never(op)
 
-    The current working directory is used for ``--chdir``.  It is the profile's
-    responsibility to mount that path, or another path, into the sandbox.
-    """
-    if not command:
-        raise ConfigurationError("no command specified")
-    command_args = tuple(command)
-    for arg in command_args:
-        if not isinstance(arg, str):
-            raise ConfigurationError(
-                f"command arguments must be strings, got {type(arg).__name__}"
-            )
-        if "\x00" in arg:
-            raise ConfigurationError("command arguments must not contain NUL")
-
-    workdir = (Path(cwd) if cwd is not None else Path.cwd()).resolve()
-
-    argv: list[str] = ["bwrap", *BASE_ARGS]
-
-    host_bind_home = ctx.host_bind_home_path()
-    if host_bind_home is None:
-        argv.extend(("--tmpfs", str(ctx.sandbox_home_path())))
-    else:
-        argv.extend(
-            ("--bind", str(host_bind_home), str(ctx.sandbox_home_path()))
-        )
-
-    argv.extend(ctx._extra_args)
-
-    data_fds: list[int] = []
-    for mount in ctx._mounts:
-        if isinstance(mount, _Bind):
-            argv.extend(_bind_args(mount))
-            continue
-
-        if not isinstance(mount, _DataBind):
-            raise ConfigurationError(f"unknown mount type: {type(mount).__name__}")
-        fd = _write_data(mount.data)
-        data_fds.append(fd)
-        flag = "--ro-bind-data" if mount.mode == "ro" else "--bind-data"
-        argv.extend((flag, str(fd), str(mount.destination)))
-
-    for name, value in ctx.env.items():
+    for name, value in plan.env:
         argv.extend(("--setenv", name, value))
 
-    argv.extend(("--chdir", str(workdir), "--", *command_args))
-    return Launch(tuple(argv), tuple(data_fds))
+    argv.extend(("--chdir", str(plan.chdir), "--", *plan.command))
+    return tuple(argv)
 
 
-def close_data_fds(launch: Launch) -> None:
-    """Close descriptors created for ``--print-args``-style inspection."""
-    for fd in launch.data_fds:
-        os.close(fd)
-
-
-def execute(launch: Launch) -> NoReturn:
-    """Replace the current process with bwrap."""
-    try:
-        os.execvp(launch.argv[0], launch.argv)
-    except OSError as exc:
-        raise LaunchError(f"cannot execute {launch.argv[0]}: {exc}") from exc
+def execute(plan: LaunchPlan) -> NoReturn:
+    """Materialize kernel resources and replace the current process with ``bwrap``."""
+    with ExitStack() as stack:
+        argv = materialize_argv(plan, stack)
+        try:
+            os.execvp(argv[0], argv)
+        except OSError as exc:
+            raise LaunchError(f"cannot execute {argv[0]}: {exc}") from exc
     raise AssertionError("os.execvp returned unexpectedly")
