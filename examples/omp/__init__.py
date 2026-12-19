@@ -1,55 +1,27 @@
-"""Bundled OMP agent profile."""
+"""Example OMP agent profile using the bwrap-run v2 API."""
 
-from bwrap_run.api import Context
-from bwrap_run.fragments import (
-    accounts,
-    agents,
-    disable_userns,
-    env_base,
-    env_netproxy,
-    env_userinfo,
-    fonts,
-    golang,
-    gpu,
-    latex,
-    lean,
-    mount_homelocal,
-    mount_runtime,
-    mount_system,
-    mount_tmp,
-    mount_workdir,
-    node,
-    pip,
-    rustup,
-    share_net,
-)
+from __future__ import annotations
 
-from . import omp, prompt
+from bwrap_run import Context, Home, features, presets
+
+from .omp import OmpApp
+from .prompt import OmpPrompt
 
 
 def configure(ctx: Context) -> None:
-    disable_userns.configure(ctx)
-
-    env_userinfo.configure(ctx)
-    mount_system.configure(ctx)
-    mount_homelocal.configure(ctx)
-    mount_runtime.configure(ctx)
-    mount_tmp.configure(ctx)
-    mount_workdir.configure(ctx)
-    env_base.configure(ctx)
-    env_netproxy.configure(ctx)
-    share_net.configure(ctx)
-
-    omp.configure(ctx)
-    prompt.configure(ctx)
-    agents.configure(ctx)
-
-    fonts.configure(ctx)
-    golang.configure(ctx)
-    gpu.configure(ctx)
-    latex.configure(ctx)
-    lean.configure(ctx)
-    node.configure(ctx)
-    accounts.configure(ctx)
-    pip.configure(ctx)
-    rustup.configure(ctx)
+    ctx.set_home(Home.tmpfs("/home/anonymous"))
+    ctx.disable_userns()
+    ctx.use(
+        presets.agent_base(),
+        features.desktop.Fonts(),
+        features.devices.Gpu(),
+        features.toolchains.Go(),
+        features.toolchains.Latex(),
+        features.toolchains.Lean(),
+        features.toolchains.Node(),
+        features.toolchains.Pip(),
+        features.toolchains.Uv(),
+        features.toolchains.Rust(),
+        OmpApp(),
+        OmpPrompt(),
+    )

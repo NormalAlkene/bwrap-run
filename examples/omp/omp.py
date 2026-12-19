@@ -1,25 +1,32 @@
-"""OMP state, runtime paths, and API credentials."""
+"""OMP runtime paths, state directory, and API credentials."""
 
-from bwrap_run.api import Context
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from bwrap_run import Context
 
 
-def configure(ctx: Context) -> None:
-    host_home = ctx.host_real_home_path()
-    sandbox_home = ctx.sandbox_home_path()
+@dataclass(frozen=True, slots=True)
+class OmpApp:
+    """Bind host ``~/.bun`` (ro), ``~/.omp`` (rw), and pass OMP API keys."""
 
-    host_bun = host_home / ".bun"
-    target_bun = sandbox_home / ".bun"
-    host_state = host_home / ".omp"
-    target_state = sandbox_home / ".omp"
+    name: str = "omp"
 
-    ctx.bind("ro", host_bun, target_bun)
-    ctx.bind("rw", host_state, target_state)
+    def apply(self, ctx: Context) -> None:
+        host_bun = ctx.host.home / ".bun"
+        target_bun = ctx.home.sandbox_path / ".bun"
+        host_state = ctx.host.home / ".omp"
+        target_state = ctx.home.sandbox_path / ".omp"
 
-    ctx.env.prepend("PATH", str(target_bun / "bin"), sep=":")
-    ctx.env.pass_from_host(
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "GEMINI_API_KEY",
-    )
+        ctx.bind(host_bun, target_bun, mode="ro", optional=True)
+        ctx.bind(host_state, target_state, mode="rw", optional=True)
 
-    (host_state / "agent").mkdir(parents=True, exist_ok=True)
+        if (host_bun / "bin").is_dir():
+            ctx.env.prepend("PATH", str(target_bun / "bin"), sep=":")
+
+        ctx.env.pass_from_host(
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "GEMINI_API_KEY",
+        )

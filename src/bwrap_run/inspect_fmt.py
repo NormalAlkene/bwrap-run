@@ -121,5 +121,14 @@ def format_inspect(
 
     lines.append("")
     lines.append("--- Preview command ---")
-    lines.append(f"  {shlex.join(plan.preview_argv())}")
+    preview = list(plan.preview_argv())
+    if not show_secrets:
+        i = 0
+        while i < len(preview) - 2:
+            if preview[i] == "--setenv" and _SECRET_ENV_RE.search(preview[i + 1]):
+                preview[i + 2] = "<REDACTED>"
+                i += 3
+                continue
+            i += 1
+    lines.append(f"  {shlex.join(preview)}")
     return "\n".join(lines)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import shutil
 import sys
@@ -173,7 +172,7 @@ def _build_plan(
     invoked_as: str,
     pinned_home: HomeSpec | None,
 ) -> LaunchPlan:
-    module = ProfileLoader.load(resolved, feature_roots=feature_roots)
+    module = ProfileLoader.load(resolved, feature_roots=feature_roots, allow_reload=True)
     profile_info = ProfileInfo(
         name=resolved.name,
         root=resolved.root,
@@ -282,7 +281,7 @@ def _run_shim_dispatch(
 
 
 def _is_shim_invocation(prog: str | None) -> bool:
-    if not prog:
+    if not prog or " " in prog:
         return False
     name = Path(prog).name
     return name not in _LAUNCHER_NAMES
