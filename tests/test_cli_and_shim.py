@@ -152,6 +152,47 @@ class CliAndShimTests(unittest.TestCase):
         argv = json.loads(out.getvalue())
         self.assertEqual(argv[-4:], ["--", str(real_tool), "--help", "--version"])
 
+    def test_builtin_minimal_and_minimal_network_profiles(self) -> None:
+        root = make_root(self)
+        work = make_dir(root / "work")
+
+        with (
+            patch.dict(os.environ, self._env(root), clear=True),
+            patch("pathlib.Path.cwd", return_value=work),
+        ):
+            list_out = io.StringIO()
+            with redirect_stdout(list_out):
+                code = main(["--list-profiles"])
+            self.assertEqual(code, 0)
+            self.assertIn("minimal", list_out.getvalue())
+            self.assertIn("minimal-network", list_out.getvalue())
+
+            min_out = io.StringIO()
+            with redirect_stdout(min_out):
+                code_min = main(["--profile", "minimal", "--print-args", "--", "/usr/bin/true"])
+            self.assertEqual(code_min, 0)
+            min_argv = json.loads(min_out.getvalue())
+            self.assertIn("--disable-userns", min_argv)
+            self.assertIn("/home/anonymous", min_argv)
+            self.assertIn(str(work), min_argv)
+            self.assertNotIn("--share-net", min_argv)
+            self.assertNotIn("USER", min_argv)
+            self.assertNotIn("LOGNAME", min_argv)
+
+            net_out = io.StringIO()
+            with redirect_stdout(net_out):
+                code_net = main(
+                    ["--profile", "minimal-network", "--print-args", "--", "/usr/bin/true"]
+                )
+            self.assertEqual(code_net, 0)
+            net_argv = json.loads(net_out.getvalue())
+            self.assertIn("--disable-userns", net_argv)
+            self.assertIn("--share-net", net_argv)
+            self.assertIn("/home/anonymous", net_argv)
+            self.assertIn(str(work), net_argv)
+            self.assertNotIn("USER", net_argv)
+            self.assertNotIn("LOGNAME", net_argv)
+
 
 if __name__ == "__main__":
     unittest.main()

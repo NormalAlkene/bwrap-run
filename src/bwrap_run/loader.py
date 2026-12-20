@@ -25,9 +25,10 @@ from pathlib import Path
 from .errors import ProfileError
 from .host import HostEnv
 
-PROFILE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*\Z")
+PROFILE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]*\Z")
 SYSTEM_PROFILES_DIR = Path("/usr/share/bwrap-run/profiles")
 SYSTEM_FEATURES_DIR = Path("/usr/share/bwrap-run/features")
+BUILTIN_PROFILES_DIR = Path(__file__).resolve().parent / "builtin_profiles"
 
 _MODULE_PREFIX = "bwrap_run_profile_"
 _USER_NS_NAME = "bwrap_run.user"
@@ -60,6 +61,7 @@ def default_profile_roots(host: HostEnv, extra: Sequence[Path] = ()) -> list[Pat
     candidates = [Path(p).expanduser() for p in extra]
     candidates.append(host.config_dir / "profiles")
     candidates.append(SYSTEM_PROFILES_DIR)
+    candidates.append(BUILTIN_PROFILES_DIR)
     return _dedupe_roots(candidates)
 
 
@@ -89,7 +91,7 @@ class ProfileResolver:
     def resolve(name: str, roots: Sequence[Path]) -> ResolvedProfile:
         if not PROFILE_NAME_RE.fullmatch(name):
             raise ProfileError(
-                f"invalid profile name {name!r}; expected [a-z][a-z0-9_]*"
+                f"invalid profile name {name!r}; expected [a-z][a-z0-9_-]*"
             )
 
         searched: list[Path] = []

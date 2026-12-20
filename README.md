@@ -27,17 +27,23 @@ pip install --user .     # user site-packages
 
 ### 1. Run a profile
 
-Run the included example profile directly by path:
+Run the built-in `minimal` (offline) or `minimal-network` (shared host network) profile out of the box:
+
+```bash
+bwrap-run --profile minimal -- sh
+bwrap-run --profile minimal-network -- sh
+```
+
+Or run the included example profile directly by path:
 
 ```bash
 bwrap-run --profile-path examples/omp -- omp --continue
 ```
 
-List profiles found in your search paths (`~/.config/bwrap-run/profiles`, `/usr/share/bwrap-run/profiles`) and run one by name:
+List profiles found in your search paths (`~/.config/bwrap-run/profiles`, `/usr/share/bwrap-run/profiles`, and built-in profiles):
 
 ```bash
 bwrap-run --list-profiles
-bwrap-run --profile agy -- agy
 ```
 
 ### 2. Write a minimal profile

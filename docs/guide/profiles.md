@@ -22,6 +22,7 @@ By default, `bwrap-run --profile <name>` searches:
 1. Any directory passed via `--profiles DIR` (repeatable).
 2. `$XDG_CONFIG_HOME/bwrap-run/profiles` (fallback: `~/.config/bwrap-run/profiles`).
 3. `/usr/share/bwrap-run/profiles`.
+4. Built-in profiles bundled inside `bwrap_run` (`minimal`, `minimal-network`) — lowest precedence, so a user or system profile with the same name overrides them.
 
 You can also load a profile directly without searching via `--profile-path PATH`.
 

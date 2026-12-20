@@ -26,17 +26,23 @@ pip install --user .     # 安装到用户 site-packages
 
 ### 1. 运行一个 profile
 
-直接按路径运行仓库自带的示例 profile：
+开箱即用运行内置的 `minimal`（离线）或 `minimal-network`（共享宿主机网络）profile：
+
+```bash
+bwrap-run --profile minimal -- sh
+bwrap-run --profile minimal-network -- sh
+```
+
+也可以直接按路径运行仓库自带的示例 profile：
 
 ```bash
 bwrap-run --profile-path examples/omp -- omp --continue
 ```
 
-查看搜索路径（`~/.config/bwrap-run/profiles`、`/usr/share/bwrap-run/profiles`）中的 profile 并按名称运行：
+查看搜索路径（`~/.config/bwrap-run/profiles`、`/usr/share/bwrap-run/profiles` 及内置 profiles）中的所有 profile：
 
 ```bash
 bwrap-run --list-profiles
-bwrap-run --profile agy -- agy
 ```
 
 ### 2. 编写一个最简 profile

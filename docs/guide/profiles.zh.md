@@ -22,6 +22,7 @@
 1. `--profiles DIR` 传入的额外目录（可重复指定）。
 2. `$XDG_CONFIG_HOME/bwrap-run/profiles`（回退：`~/.config/bwrap-run/profiles`）。
 3. `/usr/share/bwrap-run/profiles`。
+4. `bwrap_run` 内置 profiles（`minimal`、`minimal-network`）——优先级最低，用户或系统同名 profile 可直接覆盖。
 
 也可以通过 `--profile-path PATH` 直接加载指定文件或目录，不经过搜索路径。
 

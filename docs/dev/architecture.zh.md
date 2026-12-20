@@ -61,6 +61,7 @@ plan.py             不可变 LaunchPlan（纯数据，支持 preview_argv()）
 | `runner.py` | 执行层（`ExitStack`、`memfd_create`、惰性 `0700` HOME 创建、`os.execvp`） |
 | `inspect_fmt.py` | `--inspect` 美化输出（环境变量表与预览命令行均支持敏感值脱敏） |
 | `presets.py` | 基于 `Feature` 实现的复合 presets（`minimal`、`standard`、`safe_etc`、`agent_base`） |
+| `builtin_profiles/` | 内置最低优先级默认 profiles（`minimal`、`minimal-network`） |
 | `features/` | 分类内置 features（`system`、`net`、`desktop`、`devices`、`security`、`agents`、`toolchains/*`） |
 | `errors.py` | `BwrapRunError` 异常层次 |
 | `types.py` | 公共类型别名与路径/模式校验工具（`normalize_absolute_path`、`check_bind_mode`、`check_forbid_mode`、`check_no_nul`） |

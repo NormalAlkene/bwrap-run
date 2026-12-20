@@ -64,6 +64,7 @@ plan.py             Immutable LaunchPlan (pure data, preview_argv())
 | `runner.py` | Side-effecting execution layer (`ExitStack`, `memfd_create`, lazy `0700` home creation, `os.execvp`) |
 | `inspect_fmt.py` | Human-readable `--inspect` formatter with secret redaction for env table and preview argv |
 | `presets.py` | Composite presets (`minimal`, `standard`, `safe_etc`, `agent_base`) built as `Feature`s |
+| `builtin_profiles/` | Bundled lowest-precedence default profiles (`minimal`, `minimal-network`) |
 | `features/` | Categorized built-in features (`system`, `net`, `desktop`, `devices`, `security`, `agents`, `toolchains/*`) |
 | `errors.py` | `BwrapRunError` exception hierarchy |
 | `types.py` | Shared type aliases and path/mode validators (`normalize_absolute_path`, `check_bind_mode`, `check_forbid_mode`, `check_no_nul`) |

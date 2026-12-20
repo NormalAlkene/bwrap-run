@@ -7,7 +7,13 @@ from pathlib import Path
 
 from bwrap_run import ConfigurationError, ProfileError
 from bwrap_run.config import load_app_config
-from bwrap_run.loader import ProfileLoader, ProfileResolver, TrustPolicy
+from bwrap_run.loader import (
+    BUILTIN_PROFILES_DIR,
+    ProfileLoader,
+    ProfileResolver,
+    TrustPolicy,
+    default_profile_roots,
+)
 
 from _helpers import make_context, make_dir, make_host, make_root, write_text
 
@@ -119,6 +125,45 @@ class LoaderAndConfigTests(unittest.TestCase):
         self.assertEqual(cfg.shims["python3"], "pydev")
         self.assertEqual(cfg.forbid_all, (root / ".password-store",))
         self.assertEqual(cfg.forbid_rw, (Path("/opt/custom"),))
+
+    def test_hyphenated_profile_names_resolve_and_load(self) -> None:
+        root = make_root(self)
+        write_text(
+            root / "minimal-network.py",
+            "from bwrap_run import Home\n"
+            "def configure(ctx):\n"
+            "    ctx.set_home(Home.tmpfs('/home/anonymous'))\n",
+        )
+        resolved = ProfileResolver.resolve("minimal-network", [root])
+        self.assertEqual(resolved.name, "minimal-network")
+        module = ProfileLoader.load(resolved, allow_reload=True)
+        self.assertTrue(callable(module.configure))
+
+        with self.assertRaises(ProfileError):
+            ProfileResolver.resolve("Bad-Name", [root])
+
+    def test_builtin_profiles_root_and_user_shadowing(self) -> None:
+        root = make_root(self)
+        cfg_dir = make_dir(root / ".config" / "bwrap-run")
+        host = make_host(home=root, config_dir=cfg_dir)
+
+        roots = default_profile_roots(host)
+        self.assertEqual(roots[-1], BUILTIN_PROFILES_DIR.resolve())
+
+        listings = {item.name: item for item in ProfileResolver.list_profiles(roots)}
+        self.assertIn("minimal", listings)
+        self.assertIn("minimal-network", listings)
+        self.assertFalse(listings["minimal"].shadowed)
+
+        user_profiles = make_dir(cfg_dir / "profiles")
+        write_text(
+            user_profiles / "minimal.py",
+            "from bwrap_run import Home\n"
+            "def configure(ctx):\n"
+            "    ctx.set_home(Home.tmpfs('/custom/minimal'))\n",
+        )
+        resolved = ProfileResolver.resolve("minimal", roots)
+        self.assertEqual(resolved.root, user_profiles.resolve())
 
         bad = write_text(root / "bad.toml", "[shims\ninvalid")
         with self.assertRaises(ConfigurationError):
