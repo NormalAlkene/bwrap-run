@@ -53,7 +53,7 @@ class LaunchPlan:
         if self.share_net:
             args.append("--share-net")
         if self.disable_userns:
-            args.extend(("--disable-userns", "--assert-userns-disabled"))
+            args.extend(("--unshare-user", "--disable-userns", "--assert-userns-disabled"))
         if self.new_session:
             args.append("--new-session")
         if self.hostname is not None:

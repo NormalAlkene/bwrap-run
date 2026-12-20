@@ -24,7 +24,9 @@ class RunnerAndInspectTests(unittest.TestCase):
         self.assertEqual(argv[0], "bwrap")
         self.assertIn("--unshare-all", argv)
         self.assertIn("--share-net", argv)
+        self.assertIn("--unshare-user", argv)
         self.assertIn("--disable-userns", argv)
+        self.assertLess(argv.index("--unshare-user"), argv.index("--disable-userns"))
         self.assertIn("--assert-userns-disabled", argv)
         self.assertIn("<memfd:/etc/payload>", argv)
 
