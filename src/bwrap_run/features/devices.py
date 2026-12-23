@@ -16,10 +16,18 @@ _NVIDIA_FIXED: tuple[str, ...] = (
     "/dev/dri",
 )
 
+_GPU_SYSFS_RO: tuple[str, ...] = (
+    "/sys/dev/char",
+    "/sys/devices",
+    "/sys/bus/pci",
+    "/sys/class/drm",
+    "/sys/module",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Gpu:
-    """Pass through NVIDIA (multi-GPU safe) and DRM device nodes."""
+    """Pass through NVIDIA (multi-GPU safe), DRM device nodes, and GPU sysfs subtrees."""
 
     name: str = "gpu"
 
@@ -31,6 +39,8 @@ class Gpu:
         )
         for device in (*nvidia_cards, *_NVIDIA_FIXED):
             ctx.dev_bind(device, optional=True)
+        for path in _GPU_SYSFS_RO:
+            ctx.bind(path, mode="ro", optional=True)
 
 
 @dataclass(frozen=True, slots=True)

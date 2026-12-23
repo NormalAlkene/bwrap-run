@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bwrap_run import SecurityError, features, presets
-from bwrap_run.ops import DataBindOp, DevBindOp, SymlinkOp
+from bwrap_run.ops import BindOp, DataBindOp, DevBindOp, SymlinkOp
 
 from _helpers import make_context, make_dir, make_host, make_root, write_text
 
@@ -138,6 +138,18 @@ class FeaturesAndPresetsTests(unittest.TestCase):
         )
         plan = ctx.build()
         self.assertTrue(any(isinstance(o, DevBindOp) and o.destination == Path("/dev/kvm") for o in plan.ops))
+        self.assertTrue(any(isinstance(o, DevBindOp) and o.destination == Path("/dev/dri") for o in plan.ops))
+        for sys_path in ("/sys/dev/char", "/sys/devices", "/sys/bus/pci", "/sys/class/drm", "/sys/module"):
+            self.assertTrue(
+                any(
+                    isinstance(o, BindOp)
+                    and o.destination == Path(sys_path)
+                    and o.mode == "ro"
+                    and o.optional
+                    for o in plan.ops
+                ),
+                f"missing ro optional BindOp for {sys_path}",
+            )
         self.assertEqual(ctx.env.get("TEXMFHOME"), "/sandbox/home/texmf")
 
     def test_wayland_and_x11(self) -> None:
